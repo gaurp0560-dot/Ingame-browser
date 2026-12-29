@@ -25,19 +25,22 @@ import android.widget.TextView;
 
 /** Floating in-game browser: drag the top-left grip to move, drag the bottom-right corner to resize. */
 public final class BrowserOverlay {
-    private static boolean started;
+    private static java.lang.ref.WeakReference<Activity> last;
 
+    /** Called repeatedly by the native side; attaches once per Activity. */
     public static synchronized void start(final Activity act) {
-        if (started) return;
-        started = true;
+        if (act == null || act.isFinishing() || act.isDestroyed()) return;
+        if (last != null && last.get() == act) return;
+        last = new java.lang.ref.WeakReference<Activity>(act);
         act.runOnUiThread(new Runnable() {
             @Override
             public void run() {
                 try {
                     new BrowserOverlay(act).build();
+                    android.util.Log.i("LeviBrowser", "overlay attached to " + act.getClass().getName());
                 } catch (Throwable t) {
                     android.util.Log.e("LeviBrowser", "build failed", t);
-                    started = false;
+                    synchronized (BrowserOverlay.class) { last = null; }
                 }
             }
         });
@@ -258,6 +261,117 @@ public final class BrowserOverlay {
             float ox, oy;
             boolean moved;
             @Override
+            public boolean onTouch(View v, MotionEvent e) {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        ox = fx - e.getRawX();
+                        oy = fy - e.getRawY();
+                        moved = false;
+                        return true;
+                    case MotionEvent.ACTION_MOVE:
+                        float nx = e.getRawX() + ox, ny = e.getRawY() + oy;
+                        if (!moved && Math.abs(nx - fx) + Math.abs(ny - fy) > dp(6)) moved = true;
+                        if (moved) {
+                            fx = (int) nx;
+                            fy = (int) ny;
+                            applyFab();
+                        }
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                        if (!moved) setVisible(!visible); else save();
+                        return true;
+                    case MotionEvent.ACTION_CANCEL:
+                        save();
+                        return true;
+                }
+                return false;
+            }
+        });
+
+        content.addView(panel, new FrameLayout.LayoutParams(pw, ph));
+        content.addView(fab, new FrameLayout.LayoutParams(dp(44), dp(44)));
+        applyPanel();
+        applyFab();
+        panel.setVisibility(visible ? View.VISIBLE : View.GONE);
+        if (!visible) web.onPause();
+        web.loadUrl(home);
+    }
+
+    private void applyPanel() {
+        int sw = screenW(), sh = screenH();
+        pw = Math.max(dp(240), Math.min(pw, sw));
+        ph = Math.max(dp(160), Math.min(ph, sh));
+        px = Math.max(0, Math.min(px, sw - pw));
+        py = Math.max(0, Math.min(py, sh - ph));
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) panel.getLayoutParams();
+        lp.width = pw;
+        lp.height = ph;
+        lp.leftMargin = px;
+        lp.topMargin = py;
+        lp.gravity = Gravity.TOP | Gravity.START;
+        panel.setLayoutParams(lp);
+    }
+
+    private void applyFab() {
+        int size = dp(44);
+        fx = Math.max(0, Math.min(fx, screenW() - size));
+        fy = Math.max(0, Math.min(fy, screenH() - size));
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) fab.getLayoutParams();
+        lp.leftMargin = fx;
+        lp.topMargin = fy;
+        lp.gravity = Gravity.TOP | Gravity.START;
+        fab.setLayoutParams(lp);
+    }
+
+    private void setVisible(boolean v) {
+        visible = v;
+        panel.setVisibility(v ? View.VISIBLE : View.GONE);
+        if (v) {
+            applyPanel();
+            web.onResume();
+        } else {
+            web.onPause();
+            hideKeyboard();
+        }
+        save();
+    }
+
+    private void navigate(String in) {
+        in = in.trim();
+        if (in.isEmpty()) return;
+        String u;
+        if (in.startsWith("http://") || in.startsWith("https://")) {
+            u = in;
+        } else if (in.indexOf(' ') < 0 && in.indexOf('.') > 0) {
+            u = "https://" + in;
+        } else {
+            try {
+                u = "https://www.google.com/search?q=" + java.net.URLEncoder.encode(in, "UTF-8");
+            } catch (Exception ex) {
+                return;
+            }
+        }
+        web.loadUrl(u);
+        hideKeyboard();
+        web.requestFocus();
+    }
+
+    private void hideKeyboard() {
+        InputMethodManager imm = (InputMethodManager) act.getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (imm != null) imm.hideSoftInputFromWindow(urlBox.getWindowToken(), 0);
+    }
+
+    private void save() {
+        String cur = web != null ? web.getUrl() : null;
+        SharedPreferences.Editor ed = prefs.edit()
+                .putInt("x", px).putInt("y", py).putInt("w", pw).putInt("h", ph)
+                .putInt("fx", fx).putInt("fy", fy)
+                .putBoolean("visible", visible);
+        if (cur != null) ed.putString("url", cur);
+        ed.apply();
+    }
+}
+          @Override
             public boolean onTouch(View v, MotionEvent e) {
                 switch (e.getActionMasked()) {
                     case MotionEvent.ACTION_DOWN:
