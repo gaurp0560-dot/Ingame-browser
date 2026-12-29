@@ -90,7 +90,13 @@ static jobject findActivity(JNIEnv* env) {
     return best;
 }
 
-static bool startOverlay(JNIEnv* env, jobject act) {
+static jclass g_overlay = nullptr;
+static jmethodID g_start = nullptr;
+
+// Load the embedded dex once and cache BrowserOverlay.start().
+static bool ensureOverlay(JNIEnv* env, jobject act) {
+    if (g_overlay && g_start) return true;
+
     jclass dexLoaderCls = env->FindClass("dalvik/system/InMemoryDexClassLoader");
     if (checkEx(env, "InMemoryDexClassLoader") || !dexLoaderCls) return false;
 
@@ -113,9 +119,9 @@ static bool startOverlay(JNIEnv* env, jobject act) {
     jmethodID start = env->GetStaticMethodID(overlay, "start", "(Landroid/app/Activity;)V");
     if (checkEx(env, "BrowserOverlay.start") || !start) return false;
 
-    env->CallStaticVoidMethod(overlay, start, act);
-    if (checkEx(env, "call start")) return false;
-    LOGI("overlay started");
+    g_overlay = static_cast<jclass>(env->NewGlobalRef(overlay));
+    g_start = start;
+    LOGI("overlay class loaded");
     return true;
 }
 
@@ -134,16 +140,18 @@ static void worker() {
         LOGE("attach failed");
         return;
     }
-    for (int i = 0; i < 150; i++) {
+    // Keep watching: the launcher screen comes first, the game Activity later.
+    // BrowserOverlay.start() ignores an Activity it has already handled.
+    for (;;) {
+        env->PushLocalFrame(64);
         jobject act = findActivity(env);
-        if (act) {
-            jobject g = env->NewGlobalRef(act);
-            bool ok = startOverlay(env, g);
-            if (ok) break;
+        if (act && ensureOverlay(env, act)) {
+            env->CallStaticVoidMethod(g_overlay, g_start, act);
+            checkEx(env, "call start");
         }
+        env->PopLocalFrame(nullptr);
         sleep(2);
     }
-    vm->DetachCurrentThread();
 }
 
 __attribute__((constructor)) static void onLoad() {
