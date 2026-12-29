@@ -1,0 +1,10 @@
+{
+  "type": "preload-native",
+  "name": "LeviBrowser",
+  "author": "Shubh.3b",
+  "version": "0.1.0",
+  "entry": "liblevibrowser.so",
+  "minecraft_versions": [
+    "1.26.*"
+  ]
+}
