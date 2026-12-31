@@ -15,6 +15,8 @@ import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -22,6 +24,9 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+
+import java.io.ByteArrayInputStream;
+import java.util.Locale;
 
 /** Floating in-game browser: drag the top-left grip to move, drag the bottom-right corner to resize. */
 public final class BrowserOverlay {
@@ -57,6 +62,8 @@ public final class BrowserOverlay {
     private int px, py, pw, ph; // panel position and size (pixels)
     private int fx, fy;         // floating button position (pixels)
     private boolean visible;
+    private volatile boolean adblock = true;
+    private TextView abBtn;
 
     private BrowserOverlay(Activity a) {
         act = a;
@@ -92,6 +99,7 @@ public final class BrowserOverlay {
         fy = prefs.getInt("fy", dp(120));
         visible = prefs.getBoolean("visible", false);
         String home = prefs.getString("url", "https://www.google.com");
+        adblock = prefs.getBoolean("adblock", true);
 
         // ---- panel ----
         panel = new FrameLayout(act);
@@ -121,6 +129,9 @@ public final class BrowserOverlay {
         TextView fwd = button(">");
         TextView go = button("Go");
         TextView hide = button("X");
+        abBtn = button("AB");
+        abBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        refreshAdButton();
 
         urlBox = new EditText(act);
         urlBox.setSingleLine(true);
@@ -148,6 +159,7 @@ public final class BrowserOverlay {
         ulp.setMargins(dp(4), 0, dp(4), 0);
         bar.addView(urlBox, ulp);
         bar.addView(go);
+        bar.addView(abBtn);
         bar.addView(hide);
 
         back.setOnClickListener(new View.OnClickListener() {
@@ -158,6 +170,15 @@ public final class BrowserOverlay {
         });
         go.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { navigate(urlBox.getText().toString()); }
+        });
+        abBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                adblock = !adblock;
+                prefs.edit().putBoolean("adblock", adblock).apply();
+                refreshAdButton();
+                web.reload();
+            }
         });
         hide.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { setVisible(false); }
@@ -175,8 +196,17 @@ public final class BrowserOverlay {
         web.setWebChromeClient(new WebChromeClient());
         web.setWebViewClient(new WebViewClient() {
             @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                if (adblock && isAdRequest(request.getUrl())) {
+                    return new WebResourceResponse("text/plain", "utf-8", new ByteArrayInputStream(new byte[0]));
+                }
+                return super.shouldInterceptRequest(view, request);
+            }
+
+            @Override
             public void onPageFinished(WebView view, String url) {
                 if (url != null && !urlBox.hasFocus()) urlBox.setText(url);
+                if (adblock) view.evaluateJavascript(ADBLOCK_JS, null);
                 save();
             }
         });
@@ -297,9 +327,67 @@ public final class BrowserOverlay {
         web.loadUrl(home);
     }
 
+    // ------------------------------------------------------------------ ad blocking
+
+    private static final String[] AD_HOSTS = {
+        "doubleclick.net", "googlesyndication.com", "googleadservices.com", "adservice.google.com",
+        "2mdn.net", "adnxs.com", "adsrvr.org", "criteo.com", "criteo.net", "taboola.com", "outbrain.com",
+        "pubmatic.com", "rubiconproject.com", "openx.net", "moatads.com", "amazon-adsystem.com",
+        "adform.net", "popads.net", "exoclick.com", "mgid.com", "propellerads.com", "adcolony.com",
+        "applovin.com", "smaato.net", "inmobi.com", "chartboost.com", "scorecardresearch.com",
+        "ads.youtube.com", "adsafeprotected.com", "casalemedia.com", "yieldmo.com", "media.net"
+    };
+
+    /** Hides common ad boxes on every site, and skips video ads on YouTube. */
+    private static final String ADBLOCK_JS =
+        "(function(){"
+        + "if(window.__lbAd)return;window.__lbAd=1;"
+        + "var sel=['ins.adsbygoogle','.adsbygoogle','[id^=google_ads]','[id^=div-gpt-ad]',"
+        + "'iframe[src*=doubleclick]','iframe[src*=googlesyndication]',"
+        + "'#masthead-ad','#player-ads','ytd-ad-slot-renderer','ytd-in-feed-ad-layout-renderer',"
+        + "'ytd-display-ad-renderer','ytd-promoted-sparkles-web-renderer','ytd-banner-promo-renderer',"
+        + "'ytd-statement-banner-renderer','.ytp-ad-overlay-container','.ytp-ad-module',"
+        + "'ytm-promoted-sparkles-web-renderer','ytm-companion-ad-renderer','ad-slot-renderer',"
+        + "'ytm-promoted-video-renderer','.video-ads'].join(',');"
+        + "var st=document.createElement('style');st.textContent=sel+'{display:none!important}';"
+        + "(document.head||document.documentElement).appendChild(st);"
+        + "if(location.hostname.indexOf('youtube.com')<0)return;"
+        + "var mutedByUs=false;"
+        + "setInterval(function(){try{"
+        + "var v=document.querySelector('video');"
+        + "var ad=document.querySelector('.html5-video-player.ad-showing');"
+        + "if(ad&&v){"
+        + "if(!mutedByUs&&!v.muted){v.muted=true;mutedByUs=true;}"
+        + "if(isFinite(v.duration)&&v.duration>0){v.currentTime=v.duration;}"
+        + "var b=document.querySelector('.ytp-ad-skip-button,.ytp-ad-skip-button-modern,.ytp-skip-ad-button');"
+        + "if(b)b.click();"
+        + "}else if(mutedByUs&&v){v.muted=false;mutedByUs=false;}"
+        + "}catch(e){}},250);"
+        + "})();";
+
+    private static boolean isAdRequest(android.net.Uri u) {
+        if (u == null) return false;
+        String host = u.getHost();
+        if (host == null) return false;
+        host = host.toLowerCase(Locale.ROOT);
+        for (String d : AD_HOSTS) {
+            if (host.equals(d) || host.endsWith("." + d)) return true;
+        }
+        if (host.endsWith("youtube.com")) {
+            String path = u.getPath();
+            if (path != null && (path.startsWith("/pagead/") || path.startsWith("/api/stats/ads")
+                    || path.startsWith("/ptracking"))) return true;
+        }
+        return false;
+    }
+
+    private void refreshAdButton() {
+        abBtn.setTextColor(adblock ? 0xFF4CAF50 : 0xFF888888);
+    }
+
     private void applyPanel() {
         int sw = screenW(), sh = screenH();
-        pw = Math.max(dp(240), Math.min(pw, sw));
+        pw = Math.max(dp(300), Math.min(pw, sw));
         ph = Math.max(dp(160), Math.min(ph, sh));
         px = Math.max(0, Math.min(px, sw - pw));
         py = Math.max(0, Math.min(py, sh - ph));
